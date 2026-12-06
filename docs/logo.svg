@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="440" height="112" viewBox="0 0 440 112" role="img" aria-label="RustGraph">
+  <rect width="440" height="112" rx="20" fill="#1a1814"/>
+  <rect x="16" y="16" width="80" height="80" rx="18" fill="#2a241c"/>
+  <path d="M36 66 L52 38 L76 54" fill="none" stroke="#d9cbb8" stroke-width="3" stroke-linecap="round"/>
+  <path d="M52 38 L70 72 M76 54 L70 72" fill="none" stroke="#8d8274" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="36" cy="66" r="6" fill="#d9cbb8"/>
+  <circle cx="76" cy="54" r="5.5" fill="#d9cbb8"/>
+  <circle cx="70" cy="72" r="4.5" fill="#8d8274"/>
+  <circle cx="52" cy="38" r="8" fill="#e25b2a"/>
+  <text x="116" y="66" fill="#f4efe6" font-family="Segoe UI, ui-sans-serif, sans-serif" font-size="36" font-weight="700">RustGraph</text>
+  <text x="118" y="88" fill="#b7aa98" font-family="Segoe UI, ui-sans-serif, sans-serif" font-size="13">memory vault</text>
+</svg>

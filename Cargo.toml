@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/graph-core",
+    "crates/storage",
+    "crates/llm",
+    "crates/ingestion",
+    "crates/extraction",
+    "crates/resolver",
+    "crates/temporal",
+    "crates/retrieval",
+    "crates/mcp",
+    "crates/api",
+    "crates/jobs",
+    "crates/rustgraph",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"

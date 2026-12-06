@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [{ "command": "python scripts/cursor_memory.py", "timeout": 20 }],
+    "afterFileEdit": [{ "command": "python scripts/cursor_memory.py", "timeout": 5 }],
+    "afterMCPExecution": [{ "command": "python scripts/cursor_memory.py", "timeout": 5 }],
+    "afterAgentResponse": [{ "command": "python scripts/cursor_memory.py", "timeout": 5 }],
+    "stop": [{ "command": "python scripts/cursor_memory.py", "timeout": 20, "loop_limit": 1 }]
+  }
+}

@@ -1,0 +1,42 @@
+# RustGraph default configuration.
+# llm.enabled = false is memory-vault mode: no outbound LLM client is constructed.
+
+[server]
+bind = "0.0.0.0:8080"
+mode = "memory-vault"
+
+[llm]
+enabled = false
+
+[sqlite]
+journal_mode = "WAL"
+synchronous = "NORMAL"
+busy_timeout_ms = 5000
+cache_size_kib = -16384
+mmap_size_bytes = 67108864
+temp_store = "FILE"
+journal_size_limit_bytes = 33554432
+wal_autocheckpoint = 1000
+foreign_keys = true
+
+[pool]
+max_connections = 2
+min_connections = 1
+acquire_timeout_secs = 5
+
+[runtime]
+worker_threads = 1
+max_blocking_threads = 4
+
+[limits]
+llm_inflight = 2
+body_limit_bytes = 2097152
+
+[auth]
+token_blake3_hex = ""
+allowed_group_ids = []
+# The first admin account is created from the token above on first start.
+# It is ignored when that token already belongs to an account.
+# admin_id = "admin"
+# admin_name = "Admin"
+# admin_email = "admin@example.com"

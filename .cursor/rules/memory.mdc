@@ -1,0 +1,25 @@
+---
+description: Load and save RustGraph memory in Cursor
+alwaysApply: true
+---
+
+Cursor runs `.cursor/hooks.json`. Before the final reply, if state changed, either call the memory tools or end with a FACTS block. Each line is one clean fact, not the whole reply:
+
+FACTS:
+- decision | short-name | one sentence with the reason
+
+kind is decision, todo, or bug. The hook stores those lines. It does not call another model.
+
+At the start of a task, call `memory_project_context` with `project_id` = `rustgraph` (the group is found automatically). Use that brief before changing code. If the server is not connected, say so. Do not invent memory.
+
+To find something, use `memory_meaning_search` and pass `also` with related words you think of (synonyms, other names, Hindi/English).
+
+Before the final reply, if the task changed project state, write it in one `memory_batch` or with the helpers:
+
+1. Changed feature: `memory_set_status` (keeps the old status as history; never edit an old fact).
+2. New module or feature: `memory_add_module`, `memory_add_feature`.
+3. New todo, bug, or decision (with the reason): `memory_add_item`. Finished todo or bug: `memory_close_item` with the outcome.
+4. Facts you checked and found still true: `memory_confirm`.
+5. One short session note: `memory_ingest` with `source_type` = `session` (what changed, what is left).
+
+For a long raw note, `memory_suggest` proposes entities, facts, and items; check each before writing. Use group `rustgraph` for this repo; personal facts that are not about one project go in `default`. The server never calls an AI. Do not store passwords or tokens as facts.

@@ -1,0 +1,3 @@
+*.bat text eol=crlf
+# sqlx checksums migration files byte for byte; keep LF on every OS.
+migrations/*.sql text eol=lf

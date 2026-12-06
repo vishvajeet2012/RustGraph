@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "rustgraph": {
+      "command": "python",
+      "args": ["scripts/rustgraph_local.py", "serve"],
+      "env": {
+        "RUSTGRAPH_TOKEN": "${env:RUSTGRAPH_TOKEN}"
+      }
+    }
+  }
+}

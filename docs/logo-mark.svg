@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80" role="img" aria-label="RustGraph">
+  <rect width="80" height="80" rx="18" fill="#2a241c"/>
+  <path d="M20 50 L36 22 L60 38" fill="none" stroke="#d9cbb8" stroke-width="3" stroke-linecap="round"/>
+  <path d="M36 22 L54 56 M60 38 L54 56" fill="none" stroke="#8d8274" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="20" cy="50" r="6" fill="#d9cbb8"/>
+  <circle cx="60" cy="38" r="5.5" fill="#d9cbb8"/>
+  <circle cx="54" cy="56" r="4.5" fill="#8d8274"/>
+  <circle cx="36" cy="22" r="8" fill="#e25b2a"/>
+</svg>
