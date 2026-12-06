@@ -155,4 +155,8 @@ On the server: start the new binary against a backup copy of the database on ano
 | `scripts/` | PC side: hooks and the local MCP helper |
 | `docs/` | Logo files |
 
-Do not commit `target/`, SQLite files, tokens, or a config with a real token hash.\n
+Do not commit `target/`, SQLite files, tokens, or a config with a real token hash.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
