@@ -27,7 +27,7 @@ pub use batch::{
     open_links_to, possible_duplicates, projects_in_group, resolve_folder, BatchOp, DuplicateRef, OpResult, MAX_BATCH_OPS,
 };
 pub use delete::{delete_item, DeleteResult};
-pub use secrets::{find_secret, refuse_secret};
+pub use secrets::{allow_secrets, find_secret, refuse_secret};
 pub use suggest::{suggest, FactCandidate, ItemCandidate, KnownMention, NewCandidate, Suggestions};
 pub use hygiene::{
     cleanup_report, list_groups, list_groups_for, move_to_group, CleanupReport, FactRef, GroupInfo, MoveResult, NamedRef,

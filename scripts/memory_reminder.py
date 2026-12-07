@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 MEMORY_WRITE_TOOLS = {
@@ -20,8 +21,8 @@ MEMORY_WRITE_TOOLS = {
 
 REASON = (
     "Before you finish: this session changed files and did not write a clean fact. "
-    "You, this model, add a FACTS block. Do not start another model. One line per fact: "
-    "- decision | short-name | one sentence with the reason. "
+    "You, this model, add a FACTS block at the end of the reply: a line FACTS: and then one line per fact: "
+    "- decision | short-name | one sentence with the reason. Do not start another model. "
     "kind is decision, todo, or bug. Or call memory_add_item / memory_supersede / memory_set_status. "
     "Do not paste the whole reply into memory."
 )
@@ -30,7 +31,7 @@ FACT_LINE = re.compile(r"^(decision|todo|bug)\s*\|\s*([^|]+?)\s*\|\s*(.+)$", re.
 
 
 def tool_uses(transcript_path):
-    """Yield tool names in order from a Claude Code JSONL transcript."""
+    """Yield (tool name, edited file path or "") in order from a Claude Code JSONL transcript."""
     with open(transcript_path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
@@ -43,46 +44,80 @@ def tool_uses(transcript_path):
                 continue
             for part in content:
                 if isinstance(part, dict) and part.get("type") == "tool_use":
-                    yield str(part.get("name", ""))
+                    tool_input = part.get("input") if isinstance(part.get("input"), dict) else {}
+                    path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+                    yield str(part.get("name", "")), str(path)
 
 
-def last_assistant_text(transcript_path, limit=4000):
-    """The last thing this session's model wrote, not a new summary."""
-    text = ""
+def scratch_path(path):
+    """A temp or scratchpad file: a throwaway, not a change to the project."""
+    if not path:
+        return False
+    norm = path.replace("\\", "/").lower()
+    temp = tempfile.gettempdir().replace("\\", "/").lower().rstrip("/")
+    return ("/scratchpad/" in norm or norm.startswith(temp + "/") or norm.startswith("/tmp/")
+            or "/appdata/local/temp/" in norm)
+
+
+def last_assistant_text(transcript_path, limit=8000):
+    """Everything this session's model wrote since the user's last message, line breaks kept.
+
+    Claude Code stores each text block of one reply as its own transcript entry, so the
+    reply is joined back together. Line breaks must survive: a FACTS block is found line
+    by line. When the reply is long, its end is kept, because that is where FACTS sits.
+    """
+    blocks = []
     with open(transcript_path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try:
                 entry = json.loads(line)
             except ValueError:
                 continue
-            message = entry.get("message") if isinstance(entry, dict) else None
+            if not isinstance(entry, dict):
+                continue
+            message = entry.get("message")
             content = message.get("content") if isinstance(message, dict) else None
-            parts = []
             if isinstance(content, str):
-                parts = [content]
+                texts = [content]
             elif isinstance(content, list):
-                parts = [part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text"]
-            joined = "\n".join(part.strip() for part in parts if part and part.strip())
-            if joined and entry.get("type") == "assistant":
-                text = joined
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+                texts = [part.get("text", "") for part in content if isinstance(part, dict) and part.get("type") == "text"]
+            else:
+                texts = []
+            texts = [text.strip() for text in texts if text and text.strip()]
+            if entry.get("type") == "user" and texts:
+                blocks = []  # a new message from the user starts a new reply
+            elif entry.get("type") == "assistant" and texts:
+                blocks.extend(texts)
+    text = "\n".join(blocks)
+    return text if len(text) <= limit else text[-limit:]
+
+
+FACTS_HEADER = re.compile(r"^[#>*_`\s]*facts\s*:?[*_`\s]*$", re.IGNORECASE)
 
 
 def parse_facts(text):
-    """Lines the same model wrote under FACTS:. Empty when it wrote no clean fact."""
+    """Lines the same model wrote under a FACTS header. Empty when it wrote no clean fact.
+
+    The header may be FACTS, FACTS:, **FACTS:** or ## FACTS, and the block may sit inside
+    a code fence. Fact lines start with - or *.
+    """
     rows = []
     started = False
     for line in text.splitlines():
         stripped = line.strip()
-        if stripped.upper() == "FACTS:":
+        if FACTS_HEADER.match(stripped):
             started = True
+            rows = []  # the last FACTS block in the reply wins
             continue
-        if not started or not stripped.startswith("-"):
-            if started and rows and stripped:
-                break
+        if not started:
             continue
-        match = FACT_LINE.match(stripped[1:].strip())
+        if stripped.startswith("```") or not stripped:
+            continue
+        if not stripped.startswith(("-", "*")):
+            if rows:
+                started = False
+            continue
+        match = FACT_LINE.match(stripped[1:].strip().strip("`"))
         if match:
             rows.append((match.group(1).lower(), match.group(2).strip(), match.group(3).strip()))
     return rows
@@ -91,7 +126,7 @@ def parse_facts(text):
 def save_facts(transcript_path, folder):
     """Store FACTS lines with memory_add_item. Returns True when at least one was accepted."""
     token = os.environ.get("RUSTGRAPH_TOKEN", "").strip()
-    rows = parse_facts(last_assistant_text(transcript_path, limit=8000))
+    rows = parse_facts(last_assistant_text(transcript_path))
     if not token or not rows:
         return False
     import memory_context
@@ -111,11 +146,16 @@ def save_facts(transcript_path, folder):
     return saved > 0
 
 
-def needs_reminder(names):
+def needs_reminder(uses):
+    """True when a project file was edited after the last vault write.
+
+    Edits to temp or scratchpad files do not count: they are not project changes.
+    """
     last_edit = last_memory = -1
-    for index, name in enumerate(names):
+    for index, (name, path) in enumerate(uses):
         if name in EDIT_TOOLS:
-            last_edit = index
+            if not scratch_path(path):
+                last_edit = index
         elif name.startswith("mcp__rustgraph") and name.split("__")[-1] in MEMORY_WRITE_TOOLS:
             last_memory = index
     return last_edit > last_memory

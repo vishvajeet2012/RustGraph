@@ -158,7 +158,22 @@ fn tool_error(err: &ApiError) -> Value {
     })
 }
 
+/// Runs a tool. A write that carries `allow_secret: true` (the user asked in so
+/// many words to save a secret) runs with the secret check off; every other call
+/// is checked as before.
 async fn call_tool(
+    state: &AppState,
+    name: &str,
+    args: &Value,
+) -> Option<Result<ToolOutput, ApiError>> {
+    if args.get("allow_secret").and_then(Value::as_bool) == Some(true) {
+        storage::allow_secrets(call_tool_checked(state, name, args)).await
+    } else {
+        call_tool_checked(state, name, args).await
+    }
+}
+
+async fn call_tool_checked(
     state: &AppState,
     name: &str,
     args: &Value,
@@ -1261,7 +1276,29 @@ fn render_fact(fact: &FactView, with_target: bool) -> String {
 
 // ---------- tool schemas ----------
 
+/// Tools that write text, and so can be asked to keep a secret.
+const SECRET_WRITE_TOOLS: [&str; 9] = [
+    "memory_ingest", "memory_upsert_entity", "memory_upsert_edge", "memory_supersede", "memory_batch",
+    "memory_add_module", "memory_add_feature", "memory_add_item", "memory_set_status",
+];
+
 fn tool_definitions() -> Value {
+    let mut tools = tool_definitions_base();
+    if let Some(list) = tools.as_array_mut() {
+        for tool in list {
+            let writes = tool.get("name").and_then(Value::as_str).is_some_and(|name| SECRET_WRITE_TOOLS.contains(&name));
+            if let (true, Some(props)) = (writes, tool.pointer_mut("/inputSchema/properties").and_then(Value::as_object_mut)) {
+                props.insert("allow_secret".into(), json!({
+                    "type": "boolean",
+                    "description": "Only when the user asked in so many words to save a password, token or key. Default false: secrets are refused.",
+                }));
+            }
+        }
+    }
+    tools
+}
+
+fn tool_definitions_base() -> Value {
     let group = json!({ "type": "string", "description": "Group id (one per project). If omitted: the group of the id you name (e.g. project_id), else \"default\"." });
     let time = |description: &str| json!({ "type": "string", "description": description });
     json!([

@@ -136,6 +136,9 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
         if let Some(kind) = known_key(token) {
             return Some(kind);
         }
+        if url_password(token) {
+            return Some("password in a URL");
+        }
         // Bearer <token>
         if token.eq_ignore_ascii_case("bearer") {
             if let Some(next) = tokens.get(index + 1) {
@@ -170,13 +173,50 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
     None
 }
 
+tokio::task_local! {
+    static SECRETS_ALLOWED: bool;
+}
+
+/// Run `work` with the secret check switched off.
+///
+/// Only for a write the user asked for in so many words ("save this password"):
+/// the MCP layer turns it on when a tool call carries `allow_secret: true`. Every
+/// other write, and every write outside this scope, is still checked.
+pub async fn allow_secrets<F: std::future::Future>(work: F) -> F::Output {
+    SECRETS_ALLOWED.scope(true, work).await
+}
+
+fn secrets_allowed() -> bool {
+    SECRETS_ALLOWED.try_with(|allowed| *allowed).unwrap_or(false)
+}
+
+/// A password inside a URL: `scheme://user:password@host`. A placeholder such as
+/// `<password>`, `${DB_PASS}`, `****` or the word `password` is not one.
+fn url_password(token: &str) -> bool {
+    let Some(at) = token.find("://") else { return false };
+    let rest = &token[at + 3..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let Some(userinfo_end) = authority.rfind('@') else { return false };
+    let userinfo = &authority[..userinfo_end];
+    let Some((_, password)) = userinfo.split_once(':') else { return false };
+    if password.is_empty() || password.starts_with(['<', '$', '%', '{']) || password.chars().all(|c| c == '*' || c == 'x' || c == 'X') {
+        return false;
+    }
+    let lower = password.to_ascii_lowercase();
+    !matches!(lower.as_str(), "password" | "pass" | "pwd" | "secret" | "changeme")
+}
+
 /// Refuse `text` when it holds a secret, naming the field and the kind only.
+/// Inside `allow_secrets` (the user asked for it) the check is skipped.
 pub fn refuse_secret(field: &str, text: &str) -> Result<(), StorageError> {
+    if secrets_allowed() {
+        return Ok(());
+    }
     match find_secret(text) {
         None => Ok(()),
         Some(kind) => Err(StorageError::Constraint(format!(
             "refused: {field} looks like it contains a secret ({kind}). Never store passwords, tokens or keys; \
-             write where the secret is kept instead (for example: the token is in the RUSTGRAPH_TOKEN environment variable)"
+             write where the secret is kept instead (for example: the token is in the RUSTGRAPH_TOKEN environment variable).              If the user asked in so many words to save it, repeat the call with allow_secret: true"
         ))),
     }
 }
@@ -217,6 +257,8 @@ mod tests {
             "token: 5f2b9c8e-AbCd-4e1f-9a7b-0c1d2e3f4a5b",
             "5551234567 password hai: yes, password hai 5551234567x",
             "api_key = AbCdEfGhIjKlMnOp1234",
+            "db is mongodb+srv://app_user:Xy7pQ2wLm9@cluster0.example.net/prod",
+            "postgres://admin:hunter22@10.0.0.5:5432/app",
         ] {
             assert!(find_secret(text).is_some(), "{text}");
         }
@@ -235,10 +277,23 @@ mod tests {
             "Released 1.2.3-rc.4; task-1234 and sk-learn are fine; ask the user for the password.",
             "Read ADMIN_API_TOKEN from the service environment into a temp header file; never print the token.",
             "token: <hidden>",
+            "DATABASE_URL is mongodb+srv://app_user:<password>@cluster0.example.net/prod",
+            "connect to mongodb+srv://cluster0.example.net/prod with the env password",
+            "https://user@github.com/org/repo.git and http://127.0.0.1:8080/mcp",
+            "url mongodb://user:${DB_PASS}@host/db",
             "password is ********",
             "refuse -----BEGIN ... PRIVATE KEY----- blocks, password/passwd/token followed by a value",
         ] {
             assert_eq!(find_secret(text), None, "{text}");
         }
+    }
+
+    #[tokio::test]
+    async fn allow_secrets_skips_the_check_only_inside_its_scope() {
+        use super::{allow_secrets, refuse_secret};
+        let text = "password=Sample@1234";
+        assert!(refuse_secret("fact", text).is_err());
+        assert!(allow_secrets(async { refuse_secret("fact", text) }).await.is_ok());
+        assert!(refuse_secret("fact", text).is_err());
     }
 }
