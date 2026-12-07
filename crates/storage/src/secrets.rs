@@ -216,7 +216,7 @@ pub fn refuse_secret(field: &str, text: &str) -> Result<(), StorageError> {
         None => Ok(()),
         Some(kind) => Err(StorageError::Constraint(format!(
             "refused: {field} looks like it contains a secret ({kind}). Never store passwords, tokens or keys; \
-             write where the secret is kept instead (for example: the token is in the RUSTGRAPH_TOKEN environment variable).              If the user asked in so many words to save it, repeat the call with allow_secret: true"
+             write where the secret is kept instead (for example: the token is in the RUSTGRAPH_TOKEN environment variable). If the user asked in so many words to save it, repeat the call with allow_secret: true"
         ))),
     }
 }
