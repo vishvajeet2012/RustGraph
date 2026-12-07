@@ -23,6 +23,7 @@ RECENT_SESSIONS = 3
 OUTPUT_LIMIT = 9000
 PER_MODULE_ITEMS = 5      # open bugs/todos/tests shown under each module; the rest are counted
 UNSORTED_ITEMS = 12       # project-level items (not hung on a module) shown per kind
+DECISIONS_SHOWN = 8       # newest decisions shown; the rest are counted so the brief does not grow forever
 ITEM_RELATIONS = [("bug", "bug"), ("todo", "todo"), ("test", "test")]  # Claude Code persists larger hook output to a file and shows a 2 KB preview
 
 
@@ -153,7 +154,10 @@ def render(project, context, feed):
             lines += item_lines(groups.pop(relation), UNSORTED_ITEMS, "")
     if "decision" in groups:
         lines.append("\nDecisions:")
-        lines += [f"- {fact['target_name']}: {cut(fact['fact'], 220)}" for fact in groups.pop("decision")]
+        decisions = sorted(groups.pop("decision"), key=lambda fact: fact.get("created_at", ""), reverse=True)
+        lines += [f"- {fact['target_name']}: {cut(fact['fact'], 220)}" for fact in decisions[:DECISIONS_SHOWN]]
+        if len(decisions) > DECISIONS_SHOWN:
+            lines.append(f"- … {len(decisions) - DECISIONS_SHOWN} older decisions (memory_project_context)")
     other = [fact for facts in groups.values() for fact in facts]
     if other:
         lines.append("\nOther links:")

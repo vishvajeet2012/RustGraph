@@ -76,7 +76,11 @@ After finishing a task, before the final reply:
 ```
 FACTS:
 - decision | short-name | one sentence with the reason
+- bug | short-name | module=payroll | one sentence (hangs it under that module)
+- todo | short-name | project=rustgraph | one sentence (work for another project)
 ```
+
+   kind is decision, todo, bug, or test. `module=` / `feature=` take a short name (`payroll`) or a full id. Write facts worth keeping, not every check you ran.
 
 `kind` is `decision`, `todo`, or `bug`. The stop hook stores those lines. It does not call another model.
 

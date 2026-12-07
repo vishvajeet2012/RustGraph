@@ -22,12 +22,16 @@ MEMORY_WRITE_TOOLS = {
 REASON = (
     "Before you finish: this session changed files and did not write a clean fact. "
     "You, this model, add a FACTS block at the end of the reply: a line FACTS: and then one line per fact: "
-    "- decision | short-name | one sentence with the reason. Do not start another model. "
+    "- decision | short-name | one sentence with the reason. Add module=<name> (and feature=<name>) "
+    "after the short name to hang it under that module; add project=<id> when the work belongs to another project. "
+    "Do not start another model. "
     "kind is decision, todo, bug, or test. Or call memory_add_item / memory_supersede / memory_set_status. "
     "Do not paste the whole reply into memory."
 )
 
 FACT_LINE = re.compile(r"^(decision|todo|bug|test)\s*\|\s*([^|]+?)\s*\|\s*(.+)$", re.IGNORECASE)
+# Optional fields between the name and the sentence: module=payroll | feature=payable-days | project=rustgraph
+FIELD = re.compile(r"^(module|feature|project)\s*=\s*(\S+)$", re.IGNORECASE)
 
 
 def tool_uses(transcript_path):
@@ -118,29 +122,67 @@ def parse_facts(text):
                 started = False
             continue
         match = FACT_LINE.match(stripped[1:].strip().strip("`"))
-        if match:
-            rows.append((match.group(1).lower(), match.group(2).strip(), match.group(3).strip()))
+        if not match:
+            continue
+        fields = {}
+        parts = [part.strip() for part in match.group(3).split("|")]
+        while len(parts) > 1 and FIELD.match(parts[0]):
+            key, value = FIELD.match(parts[0]).groups()
+            fields[key.lower()] = value
+            parts.pop(0)
+        fact = " | ".join(parts).strip()
+        if fact:
+            rows.append((match.group(1).lower(), match.group(2).strip(), fact, fields))
     return rows
 
 
+class VaultUnreachable(Exception):
+    """The vault did not answer. Not the model's fault, so the stop is not blocked."""
+
+
+def node_id(project, kind, value):
+    """`payroll` -> `<project>.mod.payroll`; a full id (with a dot) is used as given."""
+    return value if "." in value else f"{project}.{kind}.{value}"
+
+
 def save_facts(transcript_path, folder):
-    """Store FACTS lines with memory_add_item. Returns True when at least one was accepted."""
+    """Store FACTS lines with memory_add_item. Returns True when at least one was accepted.
+
+    Raises VaultUnreachable when the server cannot be reached at all.
+    """
     token = os.environ.get("RUSTGRAPH_TOKEN", "").strip()
     rows = parse_facts(last_assistant_text(transcript_path))
     if not token or not rows:
         return False
+    import urllib.error
     import memory_context
     url = os.environ.get("RUSTGRAPH_URL", "http://127.0.0.1:8080")
-    project, group = memory_context.resolve_project(url, token, folder or os.getcwd())
+    try:
+        project, group = memory_context.resolve_project(url, token, folder or os.getcwd())
+    except (urllib.error.URLError, OSError) as err:
+        raise VaultUnreachable(str(err)) from err
     saved = 0
-    for kind, name, fact in rows:
-        _, failed = memory_context.call(url, token, "memory_add_item", {
-            "project_id": project,
-            "group_id": group,
-            "kind": kind,
-            "name": name,
-            "fact": fact,
-        })
+    for kind, name, fact, fields in rows:
+        # project= sends the fact to another project's group: work on RustGraph done
+        # from the HRMS folder belongs in the rustgraph group, not hrms.
+        item_project = fields.get("project", project)
+        item_group = item_project if "project" in fields else group
+        arguments = {"project_id": item_project, "group_id": item_group, "kind": kind, "name": name, "fact": fact}
+        if "feature" in fields:
+            arguments["feature_id"] = node_id(item_project, "feat", fields["feature"])
+        if "module" in fields:
+            arguments["module_id"] = node_id(item_project, "mod", fields["module"])
+        try:
+            _, failed = memory_context.call(url, token, "memory_add_item", arguments)
+        except (urllib.error.URLError, OSError) as err:
+            raise VaultUnreachable(str(err)) from err
+        except RuntimeError:
+            failed = True
+        if failed and ("module_id" in arguments or "feature_id" in arguments):
+            # An unknown module or feature must not lose the fact: keep it on the project.
+            arguments.pop("module_id", None)
+            arguments.pop("feature_id", None)
+            _, failed = memory_context.call(url, token, "memory_add_item", arguments)
         if not failed:
             saved += 1
     return saved > 0
@@ -172,6 +214,8 @@ def main():
         saved = False
         try:
             saved = save_facts(path, event.get("cwd"))
+        except VaultUnreachable:
+            return  # the vault is down: nothing the model can do, so let the session stop
         except Exception:
             saved = False
         if saved:

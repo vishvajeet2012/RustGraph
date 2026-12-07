@@ -1,0 +1,42 @@
+name: CI
+
+# Builds and tests every push and pull request on GitHub, so nothing has to be
+# compiled on the VPS (AGENTS.md Rule 2) and a change is checked before it is
+# deployed. The release binary for the VPS is uploaded from pushes to main.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --workspace
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+      - name: Hook script tests
+        run: python3 scripts/test_hooks.py
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustgraph-linux-x86_64
+          path: target/release/rustgraph
+          retention-days: 14
