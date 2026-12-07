@@ -1,5 +1,7 @@
 use std::path::Path;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use graph_core::StorageError;
@@ -13,6 +15,12 @@ const MAX_CONNECTIONS: u32 = 2;
 #[derive(Clone)]
 pub struct GraphPool {
     pool: SqlitePool,
+    /// Set when a write failed: the next connection given back to the pool is
+    /// closed instead of kept. A failed write (a disk I/O error, say) can leave
+    /// its connection inside a transaction that never rolled back; kept, it
+    /// refused every later write with "begin_with at non-zero transaction depth"
+    /// until the service was restarted.
+    discard_next: Arc<AtomicBool>,
 }
 
 impl GraphPool {
@@ -44,6 +52,13 @@ impl GraphPool {
             .map_err(map_sql)
     }
 
+    /// Close the next connection released to the pool instead of reusing it.
+    /// Call before rolling back a failed write. Closing a healthy connection by
+    /// mistake costs one reconnect; keeping a broken one stops every write.
+    pub fn discard_next_release(&self) {
+        self.discard_next.store(true, Ordering::SeqCst);
+    }
+
     pub fn pool_size(&self) -> u32 {
         self.pool.size()
     }
@@ -62,6 +77,8 @@ impl GraphPool {
     }
 
     async fn open(options: SqliteConnectOptions) -> Result<Self, StorageError> {
+        let discard_next = Arc::new(AtomicBool::new(false));
+        let discard = discard_next.clone();
         let pool = SqlitePoolOptions::new()
             .max_connections(MAX_CONNECTIONS)
             .min_connections(1)
@@ -72,10 +89,14 @@ impl GraphPool {
                     Ok(())
                 })
             })
+            .after_release(move |_conn, _meta| {
+                let keep = !discard.swap(false, Ordering::SeqCst);
+                Box::pin(async move { Ok(keep) })
+            })
             .connect_with(options.disable_statement_logging())
             .await
             .map_err(map_sql)?;
-        Ok(Self { pool })
+        Ok(Self { pool, discard_next })
     }
 }
 

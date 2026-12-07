@@ -497,19 +497,35 @@ pub async fn apply_batch(
         return Err(constraint(format!("at most {MAX_BATCH_OPS} ops per batch")));
     }
     let mut tx = pool.begin_write().await?;
-    ensure_group_tx(&mut tx, group_id, now).await?;
-    let mut results = Vec::with_capacity(ops.len());
-    for (index, op) in ops.iter().enumerate() {
-        let result = run_op(&mut tx, group_id, op, now).await.map_err(|err| match err {
-            StorageError::NotFound => constraint(format!("op {index}: not found")),
-            StorageError::Constraint(message) => constraint(format!("op {index}: {message}")),
-            StorageError::Conflict(message) => StorageError::Conflict(format!("op {index}: {message}")),
-            other => other,
-        })?;
-        results.push(result);
+    let outcome: Result<Vec<OpResult>, StorageError> = async {
+        ensure_group_tx(&mut tx, group_id, now).await?;
+        let mut results = Vec::with_capacity(ops.len());
+        for (index, op) in ops.iter().enumerate() {
+            let result = run_op(&mut tx, group_id, op, now).await.map_err(|err| match err {
+                StorageError::NotFound => constraint(format!("op {index}: not found")),
+                StorageError::Constraint(message) => constraint(format!("op {index}: {message}")),
+                StorageError::Conflict(message) => StorageError::Conflict(format!("op {index}: {message}")),
+                other => other,
+            })?;
+            results.push(result);
+        }
+        Ok(results)
     }
-    tx.commit().await.map_err(map_sql)?;
-    Ok(results)
+    .await;
+    match outcome {
+        Ok(results) => {
+            tx.commit().await.map_err(map_sql)?;
+            Ok(results)
+        }
+        Err(err) => {
+            // The connection may be left inside the transaction if the rollback
+            // fails too (a disk I/O error does both). It is closed on release,
+            // so the next write gets a fresh one.
+            pool.discard_next_release();
+            let _ = tx.rollback().await;
+            Err(err)
+        }
+    }
 }
 
 async fn run_op(conn: &mut SqliteConnection, group_id: &str, op: &BatchOp, now: &str) -> Result<OpResult, StorageError> {
