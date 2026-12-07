@@ -903,8 +903,13 @@ async fn add_item(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError
         "todo" | "task" => ("todo", "task"),
         "bug" => ("bug", "bug"),
         "decision" => ("decision", "decision"),
-        other => return Err(ApiError::BadRequest(format!("kind must be todo, bug, or decision, not {other}"))),
+        "test" => ("test", "test"),
+        other => return Err(ApiError::BadRequest(format!("kind must be todo, bug, decision, or test, not {other}"))),
     };
+    // The item hangs from the closest node it belongs to: a feature, else a module,
+    // else the project. Hung from a module, it shows under that module in the
+    // project context instead of in one long project-wide list.
+    let parent_id = optional_str(args, "feature_id").or(optional_str(args, "module_id")).unwrap_or(project_id);
     let fact = optional_str(args, "fact").unwrap_or(name);
     let id = optional_str(args, "id").map(str::to_owned).unwrap_or_else(|| format!("{group_id}.{entity_type}.{}", slug(name)));
     let mut ops = ensure_project(state, &group_id, project_id).await?;
@@ -912,11 +917,11 @@ async fn add_item(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError
     ops.extend([
         storage::BatchOp::Entity { id: id.clone(), name: name.to_owned(), entity_type: entity_type.into(),
             summary: Some(optional_str(args, "summary").unwrap_or(fact).to_owned()) },
-        storage::BatchOp::Edge { id: format!("{id}.link"), source_id: project_id.to_owned(), target_id: id.clone(),
+        storage::BatchOp::Edge { id: format!("{id}.link"), source_id: parent_id.to_owned(), target_id: id.clone(),
             relation_type: relation.into(), fact: fact.to_owned(), valid_at: None, invalid_at: None },
     ]);
     let results = run_batch(state, &group_id, ops).await?;
-    Ok(with_warnings(json!({ "item_id": id, "edge_id": format!("{id}.link"), "group_id": group_id, "project_created": project_created, "results": results }), &results))
+    Ok(with_warnings(json!({ "item_id": id, "edge_id": format!("{id}.link"), "parent_id": parent_id, "group_id": group_id, "project_created": project_created, "results": results }), &results))
 }
 
 async fn set_status(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
@@ -1535,9 +1540,11 @@ fn tool_definitions_base() -> Value {
         },
         {
             "name": "memory_add_item",
-            "description": "Add a todo, bug, or decision to a project in one call (entity + link). Id defaults to <group>.<task|bug|decision>.<name>.",
+            "description": "Add a todo, bug, decision, or test result in one call (entity + link). Give module_id or feature_id to hang it under that module or feature, so it shows there in the project context; otherwise it hangs from the project. Id defaults to <group>.<task|bug|decision|test>.<name>.",
             "inputSchema": { "type": "object", "properties": {
-                "project_id": { "type": "string" }, "kind": { "type": "string", "enum": ["todo", "bug", "decision"] },
+                "project_id": { "type": "string" }, "kind": { "type": "string", "enum": ["todo", "bug", "decision", "test"] },
+                "module_id": { "type": "string", "description": "Module the item belongs to (preferred over the project)" },
+                "feature_id": { "type": "string", "description": "Feature the item belongs to (closest; wins over module_id)" },
                 "name": { "type": "string" }, "fact": { "type": "string", "description": "One sentence; for a decision include the reason" },
                 "summary": { "type": "string" }, "id": { "type": "string" }, "group_id": group,
             }, "required": ["project_id", "kind", "name"] },

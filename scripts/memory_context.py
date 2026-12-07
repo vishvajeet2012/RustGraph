@@ -20,7 +20,10 @@ import urllib.request
 TIMEOUT_SECONDS = 8
 CHANGE_WINDOW_DAYS = 7
 RECENT_SESSIONS = 3
-OUTPUT_LIMIT = 9000  # Claude Code persists larger hook output to a file and shows a 2 KB preview
+OUTPUT_LIMIT = 9000
+PER_MODULE_ITEMS = 5      # open bugs/todos/tests shown under each module; the rest are counted
+UNSORTED_ITEMS = 12       # project-level items (not hung on a module) shown per kind
+ITEM_RELATIONS = [("bug", "bug"), ("todo", "todo"), ("test", "test")]  # Claude Code persists larger hook output to a file and shows a 2 KB preview
 
 
 def call(url, token, name, arguments):
@@ -117,28 +120,44 @@ def render(project, context, feed):
         f"<rustgraph-memory project=\"{project}\" as_of=\"{context['as_of'][:10]}\">",
         f"{root['entity']['name']}: {cut(root['entity'].get('summary'), 400)}",
     ]
+    def items_of(facts):
+        return [fact for fact in facts if fact["relation_type"] in dict(ITEM_RELATIONS)]
+
+    def item_lines(facts, cap, indent):
+        out = [f"{indent}- {fact['relation_type']}: {fact['target_name']}: {cut(fact['fact'], 160)}" for fact in facts[:cap]]
+        if len(facts) > cap:
+            out.append(f"{indent}- … {len(facts) - cap} more (memory_project_context)")
+        return out
+
     groups = {}
     for fact in root["facts"]:
         groups.setdefault(fact["relation_type"], []).append(fact)
-    titles = [("bug", "Open bugs"), ("todo", "Open todos"), ("decision", "Decisions")]
-    for relation, title in titles:
-        if relation in groups:
-            lines.append(f"\n{title}:")
-            lines += [f"- {fact['target_name']}: {cut(fact['fact'], 220)}" for fact in groups.pop(relation)]
-    other = [fact for facts in groups.values() for fact in facts]
-    if other:
-        lines.append("\nOther links:")
-        lines += [f"- {fact['relation_type']} {fact['target_name']}: {cut(fact['fact'], 140)}" for fact in other]
-    lines.append("\nModules and features (current status):")
+    lines.append("\nModules (status, then open bugs/todos/tests hung on the module or its features):")
     for module in root["children"]:
         features = []
+        module_items = items_of(module["facts"])
         for feature in module["children"]:
             status = next((f["fact"] for f in feature["facts"] if f["relation_type"] == "status"), "")
             features.append(f"{feature['entity']['name']} — {cut(status, 110)}" if status else feature["entity"]["name"])
+            module_items += [dict(fact, target_name=f"{feature['entity']['name']} › {fact['target_name']}")
+                             for fact in items_of(feature["facts"])]
         if features:
             lines.append(f"- {module['entity']['name']}: " + " | ".join(features))
         else:
             lines.append(f"- {module['entity']['name']}: {cut(module['entity'].get('summary'), 110)}")
+        lines += item_lines(module_items, PER_MODULE_ITEMS, "  ")
+    for relation, title in [("bug", "Unsorted open bugs (not on a module; pass module_id)"),
+                            ("todo", "Unsorted open todos"), ("test", "Unsorted tests")]:
+        if relation in groups:
+            lines.append(f"\n{title}:")
+            lines += item_lines(groups.pop(relation), UNSORTED_ITEMS, "")
+    if "decision" in groups:
+        lines.append("\nDecisions:")
+        lines += [f"- {fact['target_name']}: {cut(fact['fact'], 220)}" for fact in groups.pop("decision")]
+    other = [fact for facts in groups.values() for fact in facts]
+    if other:
+        lines.append("\nOther links:")
+        lines += [f"- {fact['relation_type']} {fact['target_name']}: {cut(fact['fact'], 140)}" for fact in other]
     if feed:
         episodes = feed.get("episodes", [])[-RECENT_SESSIONS:]
         if episodes:

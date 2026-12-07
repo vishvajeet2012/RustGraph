@@ -23,11 +23,11 @@ REASON = (
     "Before you finish: this session changed files and did not write a clean fact. "
     "You, this model, add a FACTS block at the end of the reply: a line FACTS: and then one line per fact: "
     "- decision | short-name | one sentence with the reason. Do not start another model. "
-    "kind is decision, todo, or bug. Or call memory_add_item / memory_supersede / memory_set_status. "
+    "kind is decision, todo, bug, or test. Or call memory_add_item / memory_supersede / memory_set_status. "
     "Do not paste the whole reply into memory."
 )
 
-FACT_LINE = re.compile(r"^(decision|todo|bug)\s*\|\s*([^|]+?)\s*\|\s*(.+)$", re.IGNORECASE)
+FACT_LINE = re.compile(r"^(decision|todo|bug|test)\s*\|\s*([^|]+?)\s*\|\s*(.+)$", re.IGNORECASE)
 
 
 def tool_uses(transcript_path):
