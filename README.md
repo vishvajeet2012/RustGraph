@@ -35,11 +35,11 @@ Python 3 must be installed (the hooks and the local helper are Python scripts wi
 
 | When | What | File |
 |---|---|---|
-| A Claude Code session starts, in any folder | The folder is matched to a project (linked folder, else the folder name) and a short brief of that project's memory (open bugs and todos, decisions, every module with its features' status, the last three sessions) is added to the AI's context. | `scripts/memory_context.py` |
-| The AI is about to finish | If it changed files after its last memory update, it is asked once to save what changed. | `scripts/memory_reminder.py` |
+| A Claude Code session starts, in any folder | The folder is matched to a project (linked folder, else the folder name) and a short brief of that project's memory (per-module open bugs, todos, and tests with an Unsorted fallback, the 8 newest decisions, every module with its features' status, and the last three sessions) is added to the AI's context. | `scripts/memory_context.py` |
+| The AI is about to finish | If project files changed after its last memory update (ignoring temp/scratchpad edits), it is asked once to save what changed; skips blocking if the vault is unreachable. | `scripts/memory_reminder.py` |
 | The AI saves or searches | The `rustgraph` MCP server on this PC forwards to the vault and fills in the project's group for new items. Meaning search sends the AI's related words (and vectors if Ollama runs). | `scripts/rustgraph_local.py` |
 
-Hooks live in `~/.claude/settings.json` and the MCP server in Claude Code's user config, so they work in every project folder. Cursor uses `.cursor/hooks.json` in this repo and, after `python scripts/install_user.py`, the same hooks in `~/.cursor/hooks.json`. The stop hook stores only lines the model wrote under `FACTS:` (`decision | name | one sentence`). It does not save the whole reply and it does not call another model.
+Hooks live in `~/.claude/settings.json` and the MCP server in Claude Code's user config, so they work in every project folder. Cursor uses `.cursor/hooks.json` in this repo and, after `python scripts/install_user.py`, the same hooks in `~/.cursor/hooks.json`. The stop hook stores only lines the model wrote under `FACTS:` (`decision | name | one sentence`, supporting `decision`, `todo`, `bug`, and `test`, plus optional `module=`, `feature=`, and `project=` fields). It does not save the whole reply and it does not call another model.
 
 ## Groups
 
@@ -49,7 +49,8 @@ Each project has its own group, named like the project folder (this one is `rust
 
 ```
 project ─has_module→ module ─has_feature→ feature ─status→ (current state, with dates)
-project ─decision→ decision     project ─todo→ task     project ─bug→ bug
+project / module / feature ─todo→ task     ─bug→ bug     ─test→ test result
+project ─decision→ decision
 session notes are stored as episodes
 ```
 
@@ -65,7 +66,7 @@ When something changes, the old fact is ended, not deleted, and a new one starts
 |---|---|
 | `memory_project_context` | Start here: the project tree with current facts and edge ids; `as_of` for a past date. Without `group_id` it finds the project's group itself |
 | `memory_batch` | Many writes in one transaction: all or nothing |
-| `memory_add_module`, `memory_add_feature`, `memory_add_item` | A module, a feature (with status), or a todo/bug/decision, each in one call |
+| `memory_add_module`, `memory_add_feature`, `memory_add_item` | A module, a feature (with status), or a todo/bug/decision/test (optionally scoped to `module_id` or `feature_id`), each in one call |
 | `memory_set_status`, `memory_close_item`, `memory_confirm` | New feature state (history kept), close a todo/bug with its outcome, mark facts as still true |
 | `memory_suggest` | Rule-based proposals (entities, facts, todos, bugs, decisions, finished work) from a raw note; writes nothing |
 | `memory_link_folder`, `memory_resolve_folder` | Tie a PC folder to a project, look it up |
@@ -112,6 +113,8 @@ Put the digest in `auth.token_blake3_hex`. `auth.allowed_group_ids` lists the gr
 
 `/v1/health` and `/ui` need no token. Everything else needs `Authorization: Bearer <token>`.
 
+Write tools also run a secret check that blocks plaintext secrets and passwords embedded in URLs (`scheme://user:password@host`), while allowing placeholders (`<password>`, `${DB_PASS}`) and an explicit `allow_secret: true` override when intentionally requested.
+
 ## HTTP routes
 
 | Method | Path | Purpose |
@@ -130,9 +133,11 @@ Put the digest in `auth.token_blake3_hex`. `auth.allowed_group_ids` lists the gr
 | DELETE | `/v1/groups/{id}` | Soft delete; needs header `X-Confirm-Delete: true` |
 | POST | `/mcp` | MCP (JSON-RPC) with the tools above |
 
-## Deploy
+## Deploy & CI
 
-Build on the PC, never on the server (AGENTS.md rule 2). The Linux binary is cross-compiled with zig:
+GitHub Actions (`.github/workflows/ci.yml`) runs `cargo test --workspace`, `cargo clippy --workspace --all-targets`, and `python3 scripts/test_hooks.py` on every push and pull request, and uploads the `rustgraph-linux-x86_64` release binary from `main`.
+
+If building manually, build on the PC, never on the server (AGENTS.md rule 2). The Linux binary is cross-compiled with zig:
 
 ```bash
 python -m pip install ziglang && cargo install --locked cargo-zigbuild   # once
@@ -140,7 +145,7 @@ CARGO_ZIGBUILD_ZIG_PATH="<python site-packages>/ziglang/zig.exe" \
   cargo zigbuild --release --target x86_64-unknown-linux-musl -p rustgraph
 ```
 
-On the server: start the new binary against a backup copy of the database on another port and check it; stop the service; copy `/var/lib/rustgraph/vault.sqlite*` to `/var/lib/rustgraph/backup-<time>/`; keep the old binary as `/opt/rustgraph/rustgraph.prev`; install the new one; start the service. Migrations run on start and must keep LF line endings (`.gitattributes`), because sqlx checks their bytes.
+On the server: start the new binary against a backup copy of the database on another port and check it; stop the service; copy `/var/lib/rustgraph/vault.sqlite*` to `/var/lib/rustgraph/backup-<time>/`; keep the old binary as `/opt/rustgraph/rustgraph.prev`; install the new one; start the service. SQLite keeps temp data in memory (`temp_store=MEMORY`) so `ProtectSystem=strict` systemd units do not fail on a read-only `/tmp`. Migrations run on start and must keep LF line endings (`.gitattributes`), because sqlx checks their bytes.
 
 ## Layout
 
