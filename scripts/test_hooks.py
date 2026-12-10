@@ -125,6 +125,19 @@ def test_decisions_are_capped():
     assert "4 older decisions" in out, out
 
 
+def test_layout_line_shows_the_chosen_layout():
+    def render(facts):
+        context = {"as_of": "2026-12-10T00:00:00Z", "root": {"entity": {"name": "P", "summary": ""}, "facts": facts, "children": []}}
+        return memory_context.render("p", context, None)
+
+    assert "Layout: not set" in render([])
+    layout = {"relation_type": "uses_layout", "target_name": "p layout", "fact": "layout=tree; modules=Frontend, Backend"}
+    out = render([layout])
+    assert "Layout: tree" in out and "Modules: Frontend, Backend" in out, out
+    assert "Other links" not in out, out
+    assert "Layout: flat" in render([dict(layout, fact="layout=flat; modules=")])
+
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_")]
     for test in tests:

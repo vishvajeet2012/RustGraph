@@ -113,6 +113,20 @@ def cut(text, limit):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def layout_line(fact):
+    """How this project files things, from its uses_layout fact ("layout=tree; modules=A, B")."""
+    if not fact:
+        return ("Layout: not set. Ask the user how to organise this project and call memory_set_layout once "
+                "(recommended: layout=\"tree\" with the main parts as modules).")
+    parts = dict(part.strip().split("=", 1) for part in fact["fact"].split(";") if "=" in part)
+    kind = parts.get("layout", "tree").strip()
+    if kind == "flat":
+        return "Layout: flat. Hang todos, bugs, decisions and tests on the project; no modules or features."
+    modules = parts.get("modules", "").strip() or "any"
+    return (f"Layout: tree (project -> module -> feature -> test/bug/decision/todo). Modules: {modules}. "
+            "Put features under these modules and items on a feature or module.")
+
+
 def render(project, context, feed):
     """A compact brief. Claude Code shows only ~2 KB of hook output larger than ~10 KB,
     so this stays under OUTPUT_LIMIT and points to the full tool for details."""
@@ -133,6 +147,7 @@ def render(project, context, feed):
     groups = {}
     for fact in root["facts"]:
         groups.setdefault(fact["relation_type"], []).append(fact)
+    lines.append(layout_line(groups.pop("uses_layout", [None])[0]))
     lines.append("\nModules (status, then open bugs/todos/tests hung on the module or its features):")
     for module in root["children"]:
         features = []

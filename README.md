@@ -54,6 +54,13 @@ project ─decision→ decision
 session notes are stored as episodes
 ```
 
+Each project picks one layout, once, with `memory_set_layout`, so every session files things the same way:
+
+- `tree` (recommended): project → module → feature → test/bug/decision/todo. Name the modules after the main parts, for example `["Frontend", "Backend"]`. Modules named there that do not exist yet are created. Parts in different modules are linked with plain edges such as `calls` or `depends_on`.
+- `flat`: todos, bugs, decisions and tests hang straight on the project. Only for small or personal projects.
+
+The layout is stored as a fact on the project (`uses_layout`), so changing it keeps the old one in history. `memory_project_context` and the SessionStart hook show it on top (`Layout: tree … Modules: Frontend, Backend`), or `Layout: not set` so the AI asks the user first. `memory_add_module`, `memory_add_feature` and `memory_add_item` still write, but return a warning when a write does not fit: a module that is not in the list, an item not hung on a module or feature in a tree project, or a module in a flat project.
+
 When something changes, the old fact is ended, not deleted, and a new one starts (`memory_supersede`). That is how `memory_project_context` with `as_of` can show the past.
 
 Every fact keeps two times: when it was true in the project (valid time: `valid_at`, `invalid_at`) and when the vault recorded or ended it (record time: `created_at`, `expired_at`). `as_of` asks "what was true on date X". `known_at` asks "what did the vault know on date X": facts recorded later are hidden, and a fact ended later still shows as open. Example: on Friday you record that the auth module changed last month. `as_of` set to last month shows the change, and `known_at` set to Thursday shows the old fact, because the vault did not know about the change yet. The full rules for the AI are in [AGENTS.md](AGENTS.md), rule 5.
@@ -67,6 +74,7 @@ Every fact keeps two times: when it was true in the project (valid time: `valid_
 | Tool | Use |
 |---|---|
 | `memory_project_context` | Start here: the project tree with current facts and edge ids; `as_of` for a past date, `known_at` for what the vault had recorded by a date. Without `group_id` it finds the project's group itself |
+| `memory_set_layout` | Choose the project's layout once (`tree` recommended, or `flat`) and its modules; later sessions follow it |
 | `memory_batch` | Many writes in one transaction: all or nothing |
 | `memory_add_module`, `memory_add_feature`, `memory_add_item` | A module, a feature (with status), or a todo/bug/decision/test (optionally scoped to `module_id` or `feature_id`), each in one call |
 | `memory_set_status`, `memory_close_item`, `memory_confirm` | New feature state (history kept), close a todo/bug with its outcome, mark facts as still true |

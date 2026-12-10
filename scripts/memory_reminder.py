@@ -16,7 +16,7 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 MEMORY_WRITE_TOOLS = {
     "memory_ingest", "memory_supersede", "memory_upsert_entity", "memory_upsert_edge", "memory_invalidate",
     "memory_batch", "memory_add_module", "memory_add_feature", "memory_add_item", "memory_set_status",
-    "memory_close_item", "memory_confirm",
+    "memory_close_item", "memory_confirm", "memory_set_layout",
 }
 
 REASON = (

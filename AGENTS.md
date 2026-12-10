@@ -63,6 +63,8 @@ Layout:
 | Decision, todo, bug, preference | `entity_type=decision` / `task` / `bug` / `preference` | `decision` / `todo` / `bug` / `prefers` from the project or person |
 | Session log | episode, `source_type=session` | — |
 
+Layout choice: the top of `memory_project_context` says which layout the project follows. If it says `Layout: not set`, show the user the options of `memory_set_layout` (recommend `tree`, with the project's main parts as modules) and call it once. After that follow the layout shown, and fix any write that returns a layout warning.
+
 New projects use ids prefixed with the project id (`<project>.mod.<name>`, `<project>.feat.<name>`) so they do not collide.
 
 After finishing a task, before the final reply:

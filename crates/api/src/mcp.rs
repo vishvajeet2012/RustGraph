@@ -30,7 +30,9 @@ New PC: before any other memory call, call memory_pc_setup. Save every returned 
 
 Groups: each project has its own group, named like the project id (e.g. group_id=\"rustgraph\"). Personal facts (people, machines, preferences) live in the \"default\" group. Pass group_id on every call for a project. memory_list_groups shows them.
 
-Layout per project:
+Layout choice: each project follows one layout, shown on top of memory_project_context. If it says \"Layout: not set\", show the user the options of memory_set_layout (tree is recommended: project -> module -> feature -> test/bug/decision/todo; flat only for small projects), then call memory_set_layout once. After that always follow the layout shown, and fix any write that returns a layout warning.
+
+Layout per project (tree):
 - project entity: entity_type=project, id=<project-slug> (e.g. rustgraph)
 - module entity: entity_type=module, linked by edge relation_type=has_module from the project
 - feature entity: entity_type=feature, linked by edge relation_type=has_feature from its module
@@ -199,6 +201,7 @@ async fn call_tool_checked(
         "memory_list_groups" => list_groups(state).await,
         "memory_move_to_group" => move_to_group(state, args).await,
         "memory_batch" => batch(state, args).await,
+        "memory_set_layout" => set_layout(state, args).await,
         "memory_add_module" => add_module(state, args).await,
         "memory_add_feature" => add_feature(state, args).await,
         "memory_add_item" => add_item(state, args).await,
@@ -865,7 +868,7 @@ async fn batch(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
         .map(|(index, op)| parse_op(&group_id, op, &now).map_err(|err| ApiError::BadRequest(format!("op {index}: {err}"))))
         .collect::<Result<Vec<_>, _>>()?;
     let results = run_batch(state, &group_id, ops).await?;
-    Ok(with_warnings(json!({ "group_id": group_id, "applied": results.len(), "results": results }), &results))
+    Ok(with_warnings(json!({ "group_id": group_id, "applied": results.len(), "results": results }), &results, Vec::new()))
 }
 
 async fn add_module(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
@@ -875,13 +878,15 @@ async fn add_module(state: &AppState, args: &Value) -> Result<ToolOutput, ApiErr
     let id = optional_str(args, "id").map(str::to_owned).unwrap_or_else(|| format!("{group_id}.mod.{}", slug(name)));
     let mut ops = ensure_project(state, &group_id, project_id).await?;
     let project_created = !ops.is_empty();
+    let layout = project_layout(state, project_id).await?.map(|(layout, _)| layout);
+    let layout_warnings = module_layout_warnings(project_id, layout.as_ref(), name);
     ops.extend([
         storage::BatchOp::Entity { id: id.clone(), name: name.to_owned(), entity_type: "module".into(), summary: optional_str(args, "summary").map(str::to_owned) },
         storage::BatchOp::Edge { id: format!("{id}.in"), source_id: project_id.to_owned(), target_id: id.clone(),
             relation_type: "has_module".into(), fact: format!("{project_id} has module {name}."), valid_at: None, invalid_at: None },
     ]);
     let results = run_batch(state, &group_id, ops).await?;
-    Ok(with_warnings(json!({ "module_id": id, "group_id": group_id, "project_created": project_created, "results": results }), &results))
+    Ok(with_warnings(json!({ "module_id": id, "group_id": group_id, "project_created": project_created, "results": results }), &results, layout_warnings))
 }
 
 async fn add_feature(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
@@ -897,6 +902,13 @@ async fn add_feature(state: &AppState, args: &Value) -> Result<ToolOutput, ApiEr
             "module \"{module_id}\" is in group {}, not {group_id}. Pass group_id=\"{}\"", module.group_id, module.group_id))),
         Some(_) => {}
     }
+    let layout_warnings = match project_of_module(state, module_id).await? {
+        Some(project_id) => {
+            let layout = project_layout(state, &project_id).await?.map(|(layout, _)| layout);
+            feature_layout_warnings(&project_id, layout.as_ref())
+        }
+        None => Vec::new(),
+    };
     let ops = vec![
         storage::BatchOp::Entity { id: id.clone(), name: name.to_owned(), entity_type: "feature".into(), summary: optional_str(args, "summary").map(str::to_owned) },
         storage::BatchOp::Edge { id: format!("{id}.in"), source_id: module_id.to_owned(), target_id: id.clone(),
@@ -905,7 +917,7 @@ async fn add_feature(state: &AppState, args: &Value) -> Result<ToolOutput, ApiEr
             relation_type: "status".into(), fact: status.to_owned(), valid_at: None, invalid_at: None },
     ];
     let results = run_batch(state, &group_id, ops).await?;
-    Ok(with_warnings(json!({ "feature_id": id, "status_edge_id": format!("{id}.status"), "group_id": group_id, "results": results }), &results))
+    Ok(with_warnings(json!({ "feature_id": id, "status_edge_id": format!("{id}.status"), "group_id": group_id, "results": results }), &results, layout_warnings))
 }
 
 async fn add_item(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
@@ -927,6 +939,8 @@ async fn add_item(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError
     let id = optional_str(args, "id").map(str::to_owned).unwrap_or_else(|| format!("{group_id}.{entity_type}.{}", slug(name)));
     let mut ops = ensure_project(state, &group_id, project_id).await?;
     let project_created = !ops.is_empty();
+    let layout = project_layout(state, project_id).await?.map(|(layout, _)| layout);
+    let layout_warnings = item_layout_warnings(project_id, layout.as_ref(), parent_id == project_id);
     ops.extend([
         storage::BatchOp::Entity { id: id.clone(), name: name.to_owned(), entity_type: entity_type.into(),
             summary: Some(optional_str(args, "summary").unwrap_or(fact).to_owned()) },
@@ -934,7 +948,7 @@ async fn add_item(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError
             relation_type: relation.into(), fact: fact.to_owned(), valid_at: None, invalid_at: None },
     ]);
     let results = run_batch(state, &group_id, ops).await?;
-    Ok(with_warnings(json!({ "item_id": id, "edge_id": format!("{id}.link"), "parent_id": parent_id, "group_id": group_id, "project_created": project_created, "results": results }), &results))
+    Ok(with_warnings(json!({ "item_id": id, "edge_id": format!("{id}.link"), "parent_id": parent_id, "group_id": group_id, "project_created": project_created, "results": results }), &results, layout_warnings))
 }
 
 async fn set_status(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
@@ -1103,6 +1117,219 @@ async fn ensure_project(state: &AppState, group_id: &str, project_id: &str) -> R
     }
 }
 
+// ---------- project layout ----------
+//
+// A project's layout is one fact: an edge `uses_layout` from the project to the
+// entity `<project>.layout`, with a fact like "layout=tree; modules=Frontend, Backend".
+// Changing it supersedes that edge, so the old layout stays in history. The
+// context shows the layout on top, and the add_* helpers warn when a write
+// does not fit it. All of this is plain rules; nothing here calls a model.
+
+const RELATION_USES_LAYOUT: &str = "uses_layout";
+
+#[derive(Debug, Clone, PartialEq)]
+struct Layout {
+    kind: String,
+    modules: Vec<String>,
+}
+
+fn layout_fact(kind: &str, modules: &[String]) -> String {
+    format!("layout={kind}; modules={}", modules.join(", "))
+}
+
+fn parse_layout(fact: &str) -> Layout {
+    let mut layout = Layout { kind: "tree".into(), modules: Vec::new() };
+    for part in fact.split(';') {
+        let part = part.trim();
+        if let Some(kind) = part.strip_prefix("layout=") {
+            layout.kind = kind.trim().to_owned();
+        } else if let Some(list) = part.strip_prefix("modules=") {
+            layout.modules = list.split(',').map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()).collect();
+        }
+    }
+    layout
+}
+
+/// The layout in a list of facts (the project's own outgoing facts).
+fn layout_in(facts: &[FactView]) -> Option<(Layout, String)> {
+    facts
+        .iter()
+        .find(|fact| fact.relation_type == RELATION_USES_LAYOUT)
+        .map(|fact| (parse_layout(&fact.fact), fact.id.clone()))
+}
+
+async fn project_layout(state: &AppState, project_id: &str) -> Result<Option<(Layout, String)>, ApiError> {
+    let facts = storage::facts_at(&state.pool, project_id, &now_text()?, true).await?;
+    Ok(layout_in(&facts))
+}
+
+/// The project a module hangs from, through its current has_module edge.
+async fn project_of_module(state: &AppState, module_id: &str) -> Result<Option<String>, ApiError> {
+    Ok(storage::facts_at(&state.pool, module_id, &now_text()?, false)
+        .await?
+        .into_iter()
+        .find(|fact| fact.relation_type == "has_module" && fact.target_id == module_id)
+        .map(|fact| fact.source_id))
+}
+
+fn same_name(left: &str, right: &str) -> bool {
+    let norm = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    norm(left) == norm(right) || (!slug(left).is_empty() && slug(left) == slug(right))
+}
+
+/// The line on top of the project context that tells every session how to file things.
+fn layout_line(layout: Option<&Layout>) -> String {
+    match layout {
+        None => "Layout: not set. Before adding modules, ask the user how to organise this project and call \
+                 memory_set_layout once (recommended: layout=\"tree\"). Every later session follows it.\n"
+            .into(),
+        Some(layout) if layout.kind == "flat" => "Layout: flat. Todos, bugs, decisions and tests hang on the project \
+                 (memory_add_item without module_id or feature_id). Do not add modules or features.\n"
+            .into(),
+        Some(layout) => {
+            let modules = if layout.modules.is_empty() {
+                "any (none fixed)".to_owned()
+            } else {
+                layout.modules.join(", ")
+            };
+            format!(
+                "Layout: tree (project -> module -> feature -> test/bug/decision/todo). Modules: {modules}. \
+                 Put each feature under one of these modules and each item on a feature (or module). \
+                 Link parts across modules with memory_upsert_edge (calls, depends_on).\n"
+            )
+        }
+    }
+}
+
+fn no_layout_warning(project_id: &str) -> String {
+    format!(
+        "project {project_id} has no layout yet: ask the user and call memory_set_layout(project_id=\"{project_id}\", \
+         layout=\"tree\", modules=[...]) so every session files things the same way"
+    )
+}
+
+/// Warnings for a new module under a project with this layout.
+fn module_layout_warnings(project_id: &str, layout: Option<&Layout>, name: &str) -> Vec<String> {
+    match layout {
+        None => vec![no_layout_warning(project_id)],
+        Some(layout) if layout.kind == "flat" => vec![format!(
+            "project {project_id} uses layout=flat: modules are not used there. Hang items on the project, or change the layout with memory_set_layout"
+        )],
+        Some(layout) if !layout.modules.is_empty() && !layout.modules.iter().any(|m| same_name(m, name)) => vec![format!(
+            "module \"{name}\" is not in the layout of {project_id} (modules: {}). Use one of those, or if this module is really new, add it with memory_set_layout",
+            layout.modules.join(", ")
+        )],
+        Some(_) => Vec::new(),
+    }
+}
+
+/// Warnings for a new feature under a project with this layout.
+fn feature_layout_warnings(project_id: &str, layout: Option<&Layout>) -> Vec<String> {
+    match layout {
+        None => vec![no_layout_warning(project_id)],
+        Some(layout) if layout.kind == "flat" => vec![format!(
+            "project {project_id} uses layout=flat: features are not used there. Hang items on the project, or change the layout with memory_set_layout"
+        )],
+        Some(_) => Vec::new(),
+    }
+}
+
+/// Warnings for a new item; `on_project` is true when it hangs on the project itself.
+fn item_layout_warnings(project_id: &str, layout: Option<&Layout>, on_project: bool) -> Vec<String> {
+    match layout {
+        None => vec![no_layout_warning(project_id)],
+        Some(layout) if layout.kind == "flat" && !on_project => vec![format!(
+            "project {project_id} uses layout=flat: items hang on the project, so leave out module_id and feature_id"
+        )],
+        Some(layout) if layout.kind != "flat" && on_project => vec![format!(
+            "project {project_id} uses layout=tree: hang this item on a feature or module (pass feature_id or module_id) so it shows where it belongs"
+        )],
+        Some(_) => Vec::new(),
+    }
+}
+
+async fn set_layout(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
+    let group_id = group(state, args).await?;
+    let project_id = required_str(args, "project_id")?;
+    let kind = optional_str(args, "layout").unwrap_or("tree");
+    if kind != "tree" && kind != "flat" {
+        return Err(ApiError::BadRequest(format!("layout must be tree (recommended) or flat, not {kind}")));
+    }
+    let mut modules: Vec<String> = Vec::new();
+    if let Some(list) = args.get("modules") {
+        let list = list.as_array().ok_or_else(|| ApiError::BadRequest("modules must be a list of names".into()))?;
+        for name in list {
+            let name = name.as_str().map(str::trim).unwrap_or_default();
+            if name.is_empty() || name.contains([',', ';', '=']) {
+                return Err(ApiError::BadRequest(format!("module name {name:?} must not be empty or contain , ; =")));
+            }
+            if !modules.iter().any(|known| same_name(known, name)) {
+                modules.push(name.to_owned());
+            }
+        }
+    }
+    if kind == "flat" && !modules.is_empty() {
+        return Err(ApiError::BadRequest("layout=flat has no modules; leave modules out".into()));
+    }
+    let fact = layout_fact(kind, &modules);
+    let mut ops = ensure_project(state, &group_id, project_id).await?;
+    let project_created = !ops.is_empty();
+    let layout_id = format!("{project_id}.layout");
+    let edge_id = match project_layout(state, project_id).await? {
+        Some((current, _)) if current == parse_layout(&fact) => {
+            return Ok(ToolOutput::json(json!({ "project_id": project_id, "group_id": group_id, "layout": fact, "changed": false })));
+        }
+        Some((_, old_edge)) => {
+            let new_edge = format!("{layout_id}.{}", stamp_id()?);
+            ops.push(storage::BatchOp::Supersede {
+                old_edge_id: old_edge, new_edge_id: new_edge.clone(), fact: fact.clone(), at: now_text()?,
+                source_id: None, target_id: None, relation_type: None,
+            });
+            new_edge
+        }
+        None => {
+            let new_edge = format!("{layout_id}.in");
+            ops.push(storage::BatchOp::Entity {
+                id: layout_id.clone(), name: format!("{project_id} layout"), entity_type: "layout".into(),
+                summary: Some("How this project's memory is organised; the current uses_layout fact holds it.".into()),
+            });
+            ops.push(storage::BatchOp::Edge {
+                id: new_edge.clone(), source_id: project_id.to_owned(), target_id: layout_id.clone(),
+                relation_type: RELATION_USES_LAYOUT.into(), fact: fact.clone(), valid_at: None, invalid_at: None,
+            });
+            new_edge
+        }
+    };
+    // Create the named modules that do not exist yet, so the first setup is one call.
+    let existing: Vec<FactView> = storage::facts_at(&state.pool, project_id, &now_text()?, true)
+        .await?
+        .into_iter()
+        .filter(|fact| fact.relation_type == "has_module")
+        .collect();
+    let mut created = Vec::new();
+    for name in &modules {
+        if existing.iter().any(|fact| same_name(&fact.target_name, name)) {
+            continue;
+        }
+        let id = format!("{group_id}.mod.{}", slug(name));
+        ops.push(storage::BatchOp::Entity { id: id.clone(), name: name.clone(), entity_type: "module".into(), summary: None });
+        ops.push(storage::BatchOp::Edge {
+            id: format!("{id}.in"), source_id: project_id.to_owned(), target_id: id.clone(),
+            relation_type: "has_module".into(), fact: format!("{project_id} has module {name}."), valid_at: None, invalid_at: None,
+        });
+        created.push(id);
+    }
+    let results = run_batch(state, &group_id, ops).await?;
+    Ok(with_warnings(
+        json!({
+            "project_id": project_id, "group_id": group_id, "layout": fact, "layout_edge_id": edge_id,
+            "changed": true, "project_created": project_created, "modules_created": created, "results": results,
+        }),
+        &results,
+        Vec::new(),
+    ))
+}
+
 fn duplicate_warning(new_id: &str, other: &storage::DuplicateRef) -> String {
     format!(
         "{new_id} has the same name as existing {} [{}] ({}). If they are the same thing, use the existing id or memory_merge.",
@@ -1110,12 +1337,15 @@ fn duplicate_warning(new_id: &str, other: &storage::DuplicateRef) -> String {
     )
 }
 
-/// Add a `warnings` list to a write's output when a new entity looks like a duplicate.
-fn with_warnings(mut out: Value, results: &[storage::OpResult]) -> ToolOutput {
-    let warnings: Vec<String> = results
-        .iter()
-        .flat_map(|result| result.possible_duplicates.iter().map(|other| duplicate_warning(&result.id, other)))
-        .collect();
+/// Add a `warnings` list to a write's output when a new entity looks like a duplicate,
+/// or when `extra` has warnings (such as a write that does not fit the project layout).
+fn with_warnings(mut out: Value, results: &[storage::OpResult], extra: Vec<String>) -> ToolOutput {
+    let mut warnings = extra;
+    warnings.extend(
+        results
+            .iter()
+            .flat_map(|result| result.possible_duplicates.iter().map(|other| duplicate_warning(&result.id, other))),
+    );
     if !warnings.is_empty() {
         out["warnings"] = json!(warnings);
     }
@@ -1207,12 +1437,15 @@ fn render_context(context: &ProjectContext) -> String {
     if let Some(known) = context.known_at.as_deref() {
         out.push_str(&format!("Known at: {known} (only what the vault had recorded by then)\n"));
     }
+    out.push_str(&layout_line(layout_in(&root.facts).map(|(layout, _)| layout).as_ref()));
     if let Some(summary) = root.entity.summary.as_deref() {
         out.push_str(&format!("{summary}\n"));
     }
-    if !root.facts.is_empty() {
+    let project_facts: Vec<&FactView> =
+        root.facts.iter().filter(|fact| fact.relation_type != RELATION_USES_LAYOUT).collect();
+    if !project_facts.is_empty() {
         out.push_str("\n## Project facts\n");
-        for fact in &root.facts {
+        for fact in project_facts {
             out.push_str(&render_fact(fact, true));
         }
     }
@@ -1223,7 +1456,7 @@ fn render_context(context: &ProjectContext) -> String {
         }
     }
     if root.children.is_empty() {
-        out.push_str("\n(no modules yet: add them with has_module edges)\n");
+        out.push_str("\n(no modules yet: add them with memory_set_layout or memory_add_module)\n");
     }
     if context.truncated {
         out.push_str("\n(truncated: more than 500 nodes)\n");
@@ -1541,6 +1774,16 @@ fn tool_definitions_base() -> Value {
             }, "required": ["ops"] },
         },
         {
+            "name": "memory_set_layout",
+            "description": "Choose how a project's memory is organised, once per project; every later session follows it (memory_project_context shows it on top, and memory_add_module / memory_add_feature / memory_add_item warn when a write does not fit). When the context says 'Layout: not set', show the user these options and recommend tree:\n- tree (recommended): project -> module -> feature -> test/bug/decision/todo. Name the modules after the project's main parts, e.g. [\"Frontend\", \"Backend\"] or [\"Auth\", \"Payroll\"]. Easiest for an AI to read: one call returns the whole tree.\n- flat: todos, bugs, decisions and tests hang straight on the project. Only for small or personal projects.\nModules named here that do not exist yet are created. Calling it again with a different layout or module list supersedes the old one (history kept).",
+            "inputSchema": { "type": "object", "properties": {
+                "project_id": { "type": "string" },
+                "layout": { "type": "string", "enum": ["tree", "flat"], "description": "Default and recommended: tree" },
+                "modules": { "type": "array", "items": { "type": "string" }, "description": "Module names for layout=tree, e.g. [\"Frontend\", \"Backend\"]. Leave out for any modules." },
+                "group_id": group,
+            }, "required": ["project_id"] },
+        },
+        {
             "name": "memory_add_module",
             "description": "Create a module under a project in one call (entity + has_module link). Id defaults to <group>.mod.<name>.",
             "inputSchema": { "type": "object", "properties": {
@@ -1728,7 +1971,37 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_time;
+    use super::{
+        item_layout_warnings, layout_fact, layout_line, module_layout_warnings, normalize_time, parse_layout, Layout,
+    };
+
+    fn tree(modules: &[&str]) -> Layout {
+        Layout { kind: "tree".into(), modules: modules.iter().map(|m| m.to_string()).collect() }
+    }
+
+    #[test]
+    fn layout_fact_round_trips() {
+        let layout = tree(&["Frontend", "Backend"]);
+        assert_eq!(layout_fact("tree", &layout.modules), "layout=tree; modules=Frontend, Backend");
+        assert_eq!(parse_layout(&layout_fact("tree", &layout.modules)), layout);
+        assert_eq!(parse_layout("layout=flat; modules="), Layout { kind: "flat".into(), modules: vec![] });
+    }
+
+    #[test]
+    fn layout_warnings_follow_the_chosen_layout() {
+        let layout = tree(&["Frontend", "Backend"]);
+        assert!(module_layout_warnings("p", Some(&layout), "frontend").is_empty());
+        assert_eq!(module_layout_warnings("p", Some(&layout), "Mobile").len(), 1);
+        assert!(module_layout_warnings("p", Some(&tree(&[])), "Mobile").is_empty());
+        assert_eq!(module_layout_warnings("p", None, "Mobile").len(), 1);
+        assert_eq!(item_layout_warnings("p", Some(&layout), true).len(), 1);
+        assert!(item_layout_warnings("p", Some(&layout), false).is_empty());
+        let flat = Layout { kind: "flat".into(), modules: vec![] };
+        assert!(item_layout_warnings("p", Some(&flat), true).is_empty());
+        assert_eq!(item_layout_warnings("p", Some(&flat), false).len(), 1);
+        assert!(layout_line(None).contains("not set"));
+        assert!(layout_line(Some(&layout)).contains("Modules: Frontend, Backend"));
+    }
 
     #[test]
     fn normalize_time_accepts_date_and_offsets() {
