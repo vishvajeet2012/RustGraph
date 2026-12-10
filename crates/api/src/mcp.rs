@@ -222,11 +222,15 @@ async fn call_tool_checked(
 async fn project_context(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
     let group_id = group(state, args).await?;
     let project_id = required_str(args, "project_id")?;
-    let at = match optional_str(args, "as_of") {
-        Some(text) => normalize_time(text)?,
-        None => now_text()?,
+    let known = optional_str(args, "known_at").map(normalize_time).transpose()?;
+    // "What did the vault believe on date X": as_of defaults to known_at.
+    let at = match (optional_str(args, "as_of"), &known) {
+        (Some(text), _) => normalize_time(text)?,
+        (None, Some(known)) => known.clone(),
+        (None, None) => now_text()?,
     };
-    let context = storage::project_context(&state.pool, &group_id, project_id, &at).await?;
+    let context =
+        storage::project_context_known(&state.pool, &group_id, project_id, &at, known.as_deref()).await?;
     if optional_str(args, "format") == Some("json") {
         return Ok(ToolOutput::json(serde_json::to_value(&context).map_err(bad)?));
     }
@@ -380,11 +384,20 @@ async fn timeline(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError
         .ok_or(ApiError::NotFound)?;
     allow_group(state, &entity.group_id).await?;
     same_group(args, &entity.group_id)?;
-    let facts = match optional_str(args, "valid_at") {
-        Some(at) => storage::facts_at(&state.pool, id, &normalize_time(at)?, false).await?,
-        None => storage::fact_history(&state.pool, id).await?,
+    let known = optional_str(args, "known_at").map(normalize_time).transpose()?;
+    let valid = optional_str(args, "valid_at").map(normalize_time).transpose()?;
+    let facts = match (valid.as_ref().or(known.as_ref()), known.as_deref()) {
+        (Some(at), known) => storage::facts_known_at(&state.pool, id, at, known, false).await?,
+        (None, _) => storage::fact_history(&state.pool, id).await?,
     };
-    Ok(ToolOutput::json(json!({ "id": entity.id, "facts": facts })))
+    let mut out = json!({ "id": entity.id, "facts": facts });
+    if let Some(at) = valid.as_ref().or(known.as_ref()) {
+        out["valid_at"] = json!(at);
+    }
+    if let Some(known) = known {
+        out["known_at"] = json!(known);
+    }
+    Ok(ToolOutput::json(out))
 }
 
 async fn upsert_entity(state: &AppState, args: &Value) -> Result<ToolOutput, ApiError> {
@@ -1191,6 +1204,9 @@ fn render_context(context: &ProjectContext) -> String {
         "# Project: {} [{}]\nGroup: {} (pass group_id=\"{}\" when writing)\nAs of: {}\n",
         root.entity.name, root.entity.id, root.entity.group_id, root.entity.group_id, context.as_of
     );
+    if let Some(known) = context.known_at.as_deref() {
+        out.push_str(&format!("Known at: {known} (only what the vault had recorded by then)\n"));
+    }
     if let Some(summary) = root.entity.summary.as_deref() {
         out.push_str(&format!("{summary}\n"));
     }
@@ -1315,10 +1331,11 @@ fn tool_definitions_base() -> Value {
         },
         {
             "name": "memory_project_context",
-            "description": "Start here. Returns the project tree (project -> modules -> features) with each node's summary and current facts, including edge ids for later updates. Pass as_of to see the state at a past date.",
+            "description": "Start here. Returns the project tree (project -> modules -> features) with each node's summary and current facts, including edge ids for later updates. Pass as_of to see what was true at a past date (valid time). Pass known_at to see only what the vault had recorded by that date (record time), so facts backfilled or corrected later are hidden; known_at alone answers 'what did the agent believe on date X'.",
             "inputSchema": { "type": "object", "properties": {
                 "project_id": { "type": "string", "description": "Project entity id, e.g. rustgraph" },
-                "as_of": time("Optional past date, RFC3339 or YYYY-MM-DD. Default: now."),
+                "as_of": time("Optional past date, RFC3339 or YYYY-MM-DD: when the facts were true. Default: known_at, else now."),
+                "known_at": time("Optional record date, RFC3339 or YYYY-MM-DD: only facts the vault had recorded by then, and facts ended later still show as open. Default: now."),
                 "format": { "type": "string", "enum": ["text", "json"] },
                 "group_id": group,
             }, "required": ["project_id"] },
@@ -1360,10 +1377,11 @@ fn tool_definitions_base() -> Value {
         },
         {
             "name": "memory_timeline",
-            "description": "Full fact history of an entity, oldest first, including ended facts. With valid_at, only the facts true at that time.",
+            "description": "Full fact history of an entity, oldest first, including ended facts. With valid_at, only the facts true at that time. With known_at, only as the vault had recorded them by that date (valid_at defaults to known_at).",
             "inputSchema": { "type": "object", "properties": {
                 "id": { "type": "string" },
-                "valid_at": time("Optional RFC3339 or YYYY-MM-DD"),
+                "valid_at": time("Optional RFC3339 or YYYY-MM-DD: when the facts were true"),
+                "known_at": time("Optional RFC3339 or YYYY-MM-DD: what the vault had recorded by then"),
             }, "required": ["id"] },
             "annotations": { "readOnlyHint": true },
         },

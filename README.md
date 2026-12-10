@@ -54,7 +54,9 @@ project ─decision→ decision
 session notes are stored as episodes
 ```
 
-When something changes, the old fact is ended, not deleted, and a new one starts (`memory_supersede`). That is how `memory_project_context` with `as_of` can show the past. The full rules for the AI are in [AGENTS.md](AGENTS.md), rule 5.
+When something changes, the old fact is ended, not deleted, and a new one starts (`memory_supersede`). That is how `memory_project_context` with `as_of` can show the past.
+
+Every fact keeps two times: when it was true in the project (valid time: `valid_at`, `invalid_at`) and when the vault recorded or ended it (record time: `created_at`, `expired_at`). `as_of` asks "what was true on date X". `known_at` asks "what did the vault know on date X": facts recorded later are hidden, and a fact ended later still shows as open. Example: on Friday you record that the auth module changed last month. `as_of` set to last month shows the change, and `known_at` set to Thursday shows the old fact, because the vault did not know about the change yet. The full rules for the AI are in [AGENTS.md](AGENTS.md), rule 5.
 
 ## Graph page
 
@@ -64,7 +66,7 @@ When something changes, the old fact is ended, not deleted, and a new one starts
 
 | Tool | Use |
 |---|---|
-| `memory_project_context` | Start here: the project tree with current facts and edge ids; `as_of` for a past date. Without `group_id` it finds the project's group itself |
+| `memory_project_context` | Start here: the project tree with current facts and edge ids; `as_of` for a past date, `known_at` for what the vault had recorded by a date. Without `group_id` it finds the project's group itself |
 | `memory_batch` | Many writes in one transaction: all or nothing |
 | `memory_add_module`, `memory_add_feature`, `memory_add_item` | A module, a feature (with status), or a todo/bug/decision/test (optionally scoped to `module_id` or `feature_id`), each in one call |
 | `memory_set_status`, `memory_close_item`, `memory_confirm` | New feature state (history kept), close a todo/bug with its outcome, mark facts as still true |
@@ -72,7 +74,7 @@ When something changes, the old fact is ended, not deleted, and a new one starts
 | `memory_link_folder`, `memory_resolve_folder` | Tie a PC folder to a project, look it up |
 | `memory_changes_since` | What was added, ended, or changed since a date |
 | `memory_search` | Keyword and prefix search; `also` = related words for meaning search; `vector` + `model` for vector similarity; `include_ended` for history |
-| `memory_get_entity`, `memory_timeline`, `memory_get_episode` | Read one item, its full history, or a session note |
+| `memory_get_entity`, `memory_timeline`, `memory_get_episode` | Read one item, its full history, or a session note. `memory_timeline` takes `valid_at` and `known_at` |
 | `memory_upsert_entity`, `memory_upsert_edge`, `memory_ingest` | Save things, links, and session notes |
 | `memory_supersede`, `memory_invalidate` | Replace a fact (keeps history) or end it |
 | `memory_cleanup_report` | Duplicates, look-alikes, repeated or conflicting facts, closed-but-open items, todos/bugs/status not confirmed for 14 days, orphans |

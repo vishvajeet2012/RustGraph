@@ -17,7 +17,7 @@ mod suggest;
 mod transfer;
 
 pub use context::{
-    changes_since, entity_view, fact_history, facts_at, fts_query, project_context, search_all,
+    changes_since, entity_view, fact_history, facts_at, facts_known_at, fts_query, project_context, project_context_known, search_all,
     supersede_edge, ChangeFeed, ContextNode, EntityView, EpisodeView, FactView, ProjectContext,
     SearchItem, SupersedeRequest, SupersedeResult, CONTEXT_NODE_CAP, RELATION_HAS_FEATURE,
     RELATION_HAS_MODULE,

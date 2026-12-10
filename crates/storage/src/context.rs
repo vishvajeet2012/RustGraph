@@ -60,6 +60,9 @@ pub struct ContextNode {
 #[derive(Debug, Clone, Serialize)]
 pub struct ProjectContext {
     pub as_of: String,
+    /// Record time: only what the vault had recorded by then. `None` means now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_at: Option<String>,
     pub root: ContextNode,
     pub truncated: bool,
 }
@@ -122,9 +125,18 @@ const FACT_SELECT: &str = "SELECT e.id, e.relation_type, e.fact,
      JOIN entities s ON s.id = e.source_id
      JOIN entities t ON t.id = e.target_id";
 
-/// `?2` is the world time. A fact without `valid_at` counts from `created_at`.
-const VALID_AT_T: &str = "COALESCE(e.valid_at, e.created_at) <= ?2
-     AND (e.invalid_at IS NULL OR e.invalid_at > ?2)";
+/// Valid at world time `?2` (a fact without `valid_at` counts from `created_at`),
+/// as the vault knew it at record time `?k` (NULL = now).
+/// A fact recorded after `?k` is hidden. A fact ended after `?k` (its `expired_at`
+/// is later) still counts as open, because at `?k` nobody had ended it yet.
+fn valid_known_at(k: u8) -> String {
+    format!(
+        "COALESCE(e.valid_at, e.created_at) <= ?2
+         AND (?{k} IS NULL OR e.created_at <= ?{k})
+         AND (e.invalid_at IS NULL OR e.invalid_at > ?2
+              OR (?{k} IS NOT NULL AND e.expired_at IS NOT NULL AND e.expired_at > ?{k}))"
+    )
+}
 
 pub async fn entity_view(pool: &GraphPool, id: &str) -> Result<Option<EntityView>, StorageError> {
     sqlx::query_as("SELECT id, group_id, name, entity_type, summary, status, merged_into, created_at, updated_at FROM entities WHERE id = ?1")
@@ -142,17 +154,30 @@ pub async fn facts_at(
     at: &str,
     outgoing_only: bool,
 ) -> Result<Vec<FactView>, StorageError> {
+    facts_known_at(pool, entity_id, at, None, outgoing_only).await
+}
+
+/// Like [`facts_at`], but as the vault knew it at record time `known` (None = now).
+pub async fn facts_known_at(
+    pool: &GraphPool,
+    entity_id: &str,
+    at: &str,
+    known: Option<&str>,
+    outgoing_only: bool,
+) -> Result<Vec<FactView>, StorageError> {
     let direction = if outgoing_only {
         "e.source_id = ?1"
     } else {
         "(e.source_id = ?1 OR e.target_id = ?1)"
     };
     let sql = format!(
-        "{FACT_SELECT} WHERE {direction} AND {VALID_AT_T} ORDER BY e.relation_type, t.name, e.id LIMIT {LIST_CAP}"
+        "{FACT_SELECT} WHERE {direction} AND {} ORDER BY e.relation_type, t.name, e.id LIMIT {LIST_CAP}",
+        valid_known_at(3)
     );
     sqlx::query_as(&sql)
         .bind(entity_id)
         .bind(at)
+        .bind(known)
         .fetch_all(pool.sqlite())
         .await
         .map_err(map_sql)
@@ -176,17 +201,20 @@ async fn children_at(
     parent_id: &str,
     relation: &str,
     at: &str,
+    known: Option<&str>,
 ) -> Result<Vec<EntityView>, StorageError> {
     let sql = format!(
         "SELECT t.id, t.group_id, t.name, t.entity_type, t.summary, t.status, t.merged_into, t.created_at, t.updated_at
          FROM edges e JOIN entities t ON t.id = e.target_id
-         WHERE e.source_id = ?1 AND e.relation_type = ?3 AND t.status = 'active' AND {VALID_AT_T}
-         ORDER BY t.name, t.id"
+         WHERE e.source_id = ?1 AND e.relation_type = ?3 AND t.status = 'active' AND {}
+         ORDER BY t.name, t.id",
+        valid_known_at(4)
     );
     sqlx::query_as(&sql)
         .bind(parent_id)
         .bind(at)
         .bind(relation)
+        .bind(known)
         .fetch_all(pool.sqlite())
         .await
         .map_err(map_sql)
@@ -216,31 +244,42 @@ pub async fn project_context(
     project_id: &str,
     at: &str,
 ) -> Result<ProjectContext, StorageError> {
+    project_context_known(pool, group_id, project_id, at, None).await
+}
+
+/// Like [`project_context`], but as the vault knew it at record time `known` (None = now).
+pub async fn project_context_known(
+    pool: &GraphPool,
+    group_id: &str,
+    project_id: &str,
+    at: &str,
+    known: Option<&str>,
+) -> Result<ProjectContext, StorageError> {
     let root = entity_view(pool, project_id).await?.ok_or(StorageError::NotFound)?;
     if root.group_id != group_id {
         return Err(StorageError::NotFound);
     }
     let mut count = 1usize;
     let mut truncated = false;
-    let root_facts = without_structure(facts_at(pool, project_id, at, true).await?);
+    let root_facts = without_structure(facts_known_at(pool, project_id, at, known, true).await?);
     let mut modules = Vec::new();
-    for module in children_at(pool, project_id, RELATION_HAS_MODULE, at).await? {
+    for module in children_at(pool, project_id, RELATION_HAS_MODULE, at, known).await? {
         if count >= CONTEXT_NODE_CAP {
             truncated = true;
             break;
         }
         count += 1;
         let module_facts =
-            strip_target_summary(without_structure(facts_at(pool, &module.id, at, true).await?));
+            strip_target_summary(without_structure(facts_known_at(pool, &module.id, at, known, true).await?));
         let mut features = Vec::new();
-        for feature in children_at(pool, &module.id, RELATION_HAS_FEATURE, at).await? {
+        for feature in children_at(pool, &module.id, RELATION_HAS_FEATURE, at, known).await? {
             if count >= CONTEXT_NODE_CAP {
                 truncated = true;
                 break;
             }
             count += 1;
             let feature_facts = strip_target_summary(without_structure(
-                facts_at(pool, &feature.id, at, true).await?,
+                facts_known_at(pool, &feature.id, at, known, true).await?,
             ));
             features.push(ContextNode {
                 entity: feature,
@@ -256,6 +295,7 @@ pub async fn project_context(
     }
     Ok(ProjectContext {
         as_of: at.to_owned(),
+        known_at: known.map(str::to_owned),
         root: ContextNode {
             entity: root,
             facts: root_facts,
@@ -547,5 +587,64 @@ mod tests {
         assert_eq!(fts_query("go auth"), Some("\"go\" OR \"auth\"*".into()));
         assert_eq!(fts_query("Can you suggest a hotel for my trip?"), Some("\"hotel\"* OR \"trip\"*".into()));
         assert_eq!(fts_query("what is it"), Some("\"what\"* OR \"is\" OR \"it\"".into()));
+    }
+
+    /// A late correction: on 1 Mar the agent records that auth changed on 1 Feb.
+    /// Valid time says the change happened on 1 Feb; record time says that on
+    /// 15 Feb the vault still believed the old fact.
+    #[tokio::test]
+    async fn known_at_shows_what_the_vault_believed_before_a_backfill() {
+        use super::{facts_known_at, project_context_known, supersede_edge, SupersedeRequest};
+        use crate::{migrate, GraphPool};
+
+        let path = std::env::temp_dir().join(format!("rg-known-at-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let pool = GraphPool::connect(&path).await.unwrap();
+        migrate(&pool).await.unwrap();
+        let jan = "2026-01-01T00:00:00Z";
+        for sql in [
+            format!("INSERT INTO groups (id, name, created_at) VALUES ('g', 'g', '{jan}')"),
+            format!("INSERT INTO entities (id, group_id, name, normalized_name, entity_type, created_at, updated_at)
+                     VALUES ('p', 'g', 'P', 'p', 'project', '{jan}', '{jan}'),
+                            ('auth', 'g', 'Auth', 'auth', 'module', '{jan}', '{jan}')"),
+            format!("INSERT INTO edges (id, group_id, source_id, target_id, relation_type, fact, valid_at, created_at)
+                     VALUES ('m', 'g', 'p', 'auth', 'has_module', 'P has Auth', '{jan}', '{jan}'),
+                            ('old', 'g', 'auth', 'p', 'uses', 'Auth uses passwords', '{jan}', '{jan}')"),
+        ] {
+            sqlx::query(&sql).execute(pool.sqlite()).await.unwrap();
+        }
+        supersede_edge(&pool, SupersedeRequest {
+            group_id: "g".into(),
+            old_edge_id: "old".into(),
+            new_edge_id: "new".into(),
+            fact: "Auth uses OTP".into(),
+            at: "2026-02-01T00:00:00Z".into(),
+            now: "2026-03-01T00:00:00Z".into(),
+            source_id: None,
+            target_id: None,
+            relation_type: None,
+        })
+        .await
+        .unwrap();
+
+        let ids = |facts: Vec<super::FactView>| facts.into_iter().map(|f| f.id).collect::<Vec<_>>();
+        let feb15 = "2026-02-15T00:00:00Z";
+        // What was true on 15 Feb, as known now: the new fact.
+        assert_eq!(ids(facts_known_at(&pool, "auth", feb15, None, true).await.unwrap()), ["new"]);
+        // What the vault believed on 15 Feb: the old fact, still open.
+        assert_eq!(ids(facts_known_at(&pool, "auth", feb15, Some(feb15), true).await.unwrap()), ["old"]);
+        // After the correction was recorded, the belief matches the truth.
+        let mar2 = "2026-03-02T00:00:00Z";
+        assert_eq!(ids(facts_known_at(&pool, "auth", feb15, Some(mar2), true).await.unwrap()), ["new"]);
+        // Before anything was recorded, nothing is known.
+        let dec = "2025-12-01T00:00:00Z";
+        assert!(facts_known_at(&pool, "auth", dec, Some(dec), true).await.unwrap().is_empty());
+
+        let context = project_context_known(&pool, "g", "p", feb15, Some(feb15)).await.unwrap();
+        assert_eq!(context.known_at.as_deref(), Some(feb15));
+        assert_eq!(ids(context.root.children[0].facts.clone()), ["old"]);
+
+        pool.close().await;
+        let _ = std::fs::remove_file(&path);
     }
 }
